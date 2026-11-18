@@ -34,8 +34,9 @@ Toàn bộ ứng dụng được thiết kế theo phong cách bảng điều kh
 8. **KPMG Vietnam - Tax & Business Insights:** `https://kpmg.com/vn/vi/home/insights.html`
 *(Hỗ trợ thêm nguồn tùy chỉnh, chỉnh sửa từ khóa, xóa nguồn và quét riêng từng nguồn).*
 
-### 3. 🔍 Bộ Lọc Từ Khóa & Tự Động Đối Chiếu Biến Động (Snapshot Diff)
-- Bóc tách tiêu đề văn bản, so khớp thông minh không phân biệt hoa thường với bộ từ khóa chuyên ngành (*thuế, hóa đơn, thông tư, nghị định, quyết toán, hoàn thuế, chuyển giá...*).
+### 3. 📅 Bộ Lọc Ngày Thông Minh & Đối Chiếu Biến Động (Today Filter & Diff)
+- **Chế độ quét đúng ngày quét (Strict Today-Only):** Tự động bóc tách ngày đăng (`dd/mm/yyyy`, `yyyy-mm-dd`, "hôm nay", "vừa xong"...) từ thẻ tiêu đề hoặc nội dung ngữ cảnh; chỉ bắt cảnh báo các dự thảo/văn bản mới xuất bản trong ngày quét, loại bỏ nhiễu từ các văn bản cũ nhiều tuần/tháng trước.
+- **Bộ lọc từ khóa chuyên ngành:** So khớp thông minh không phân biệt hoa thường (*thuế, hóa đơn, thông tư, nghị định, quyết toán, hoàn thuế, chuyển giá...*).
 - **Auto Snapshot Diff:** Tự động dùng `difflib` so sánh danh sách bài viết giữa các lần quét, ghi lại lịch sử thay đổi:
   - `+ MỚI ĐĂNG` (màu xanh lá)
   - `- ĐÃ GỠ / CŨ` (màu đỏ)
