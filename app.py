@@ -220,6 +220,20 @@ def init_db():
             cursor.execute("ALTER TABLE alerts ADD COLUMN post_date TEXT")
         except Exception:
             pass
+
+        # Tự động dọn dẹp các bản ghi trùng lặp nội dung (deduplication) nếu có từ trước
+        try:
+            cursor.execute('''
+                DELETE FROM alerts 
+                WHERE id NOT IN (
+                    SELECT MIN(id) 
+                    FROM alerts 
+                    GROUP BY trim(lower(title))
+                )
+            ''')
+            conn.commit()
+        except Exception:
+            pass
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -425,6 +439,7 @@ def scrape_single_source(source_id, today_only=True):
         
         extracted_items = []
         seen_urls = set()
+        seen_titles = set()
 
         for a_tag in soup.find_all('a'):
             href = a_tag.get('href', '').strip()
@@ -438,9 +453,17 @@ def scrape_single_source(source_id, today_only=True):
             if len(final_title) < 20:
                 continue
 
+            # Chống trùng lặp tiêu đề bài viết (nhiều trang đặt link trùng tiêu đề ở nhiều vị trí/nút khác nhau)
+            norm_title = " ".join(final_title.lower().split())
+            if norm_title in seen_titles:
+                continue
+
             full_url = urllib.parse.urljoin(source_url, href)
+            full_url = urllib.parse.urldefrag(full_url)[0]
             if full_url in seen_urls:
                 continue
+
+            seen_titles.add(norm_title)
             seen_urls.add(full_url)
 
             # Get surrounding context to extract date
@@ -472,6 +495,14 @@ def scrape_single_source(source_id, today_only=True):
                 if matched:
                     # Filter by scan date: Chỉ ghi nhận cảnh báo nếu bài đăng đúng ngày hôm nay
                     if today_only and not item['is_today']:
+                        continue
+
+                    # Chống trùng lặp tuyệt đối trong Database: nếu tiêu đề hoặc URL đã có trong alerts thì bỏ qua
+                    cursor.execute('''
+                        SELECT id FROM alerts 
+                        WHERE url = ? OR lower(trim(title)) = ?
+                    ''', (item['url'], item['title'].strip().lower()))
+                    if cursor.fetchone():
                         continue
 
                     matched_str = ", ".join(matched)
