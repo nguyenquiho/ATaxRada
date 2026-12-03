@@ -16,7 +16,7 @@ import threading
 import webbrowser
 import subprocess
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Ensure standard output supports UTF-8 on Windows consoles
@@ -212,12 +212,34 @@ def init_db():
                 url TEXT NOT NULL UNIQUE,
                 matched_keywords TEXT,
                 post_date TEXT,
+                post_date_iso TEXT,
                 is_read INTEGER DEFAULT 0,
                 found_at TEXT NOT NULL
             )
         ''')
         try:
             cursor.execute("ALTER TABLE alerts ADD COLUMN post_date TEXT")
+        except Exception:
+            pass
+        try:
+            cursor.execute("ALTER TABLE alerts ADD COLUMN post_date_iso TEXT")
+        except Exception:
+            pass
+
+        # Backfill post_date & post_date_iso cho các bản ghi cũ chưa có cột ISO
+        try:
+            cursor.execute("SELECT id, title, url, post_date FROM alerts WHERE post_date_iso IS NULL OR post_date_iso = ''")
+            rows_to_fix = cursor.fetchall()
+            for r in rows_to_fix:
+                src_text = f"{r['post_date'] or ''} {r['title'] or ''}"
+                parsed = parse_item_date(src_text, href=r['url'] or '')
+                if parsed:
+                    cursor.execute(
+                        "UPDATE alerts SET post_date = ?, post_date_iso = ? WHERE id = ?",
+                        (parsed[3], parsed[4], r['id'])
+                    )
+            if rows_to_fix:
+                conn.commit()
         except Exception:
             pass
 
@@ -370,46 +392,201 @@ def clean_text(s):
 
 P_DDMMYYYY = re.compile(r'\b(0?[1-9]|[12][0-9]|3[01])[/\.-](0?[1-9]|1[012])[/\.-](20\d\d)\b')
 P_YYYYMMDD = re.compile(r'\b(20\d\d)[/\.-](0?[1-9]|1[012])[/\.-](0?[1-9]|[12][0-9]|3[01])\b')
+P_VI_DATE = re.compile(r'ngày\s+(0?[1-9]|[12][0-9]|3[01])\s+tháng\s+(0?[1-9]|1[012])\s+năm\s+(20\d\d)', re.IGNORECASE)
+P_DAYS_AGO = re.compile(r'\b(\d{1,2})\s*(?:ngày trước|days?\s*ago)\b', re.IGNORECASE)
+DATE_CLASS_HINTS = ('date', 'time', 'ngay', 'publish', 'created', 'posted', 'meta', 'clock', 'calendar')
 
-def parse_item_date(text, href=''):
-    now = datetime.now()
+def _format_parsed_date(y, m, d):
+    return (y, m, d, f'{d:02d}/{m:02d}/{y}', f'{y:04d}-{m:02d}-{d:02d}')
+
+def _extract_valid_dates_from_text(text, now=None, allow_relative=True):
+    """Bóc tách tất cả các mốc ngày hợp lệ (<= hôm nay) từ một đoạn văn bản"""
     if not text:
-        text = ''
-    tl = (text + ' ' + href).lower()
+        return []
+    if not now:
+        now = datetime.now()
+    today_date = now.date()
+    candidates = []
 
-    if any(k in tl for k in ['hôm nay', 'vừa xong', 'vừa đăng', 'mới đăng', 'giờ trước', 'phút trước', 'today', 'hours ago', 'mins ago', 'minutes ago']):
-        return (now.year, now.month, now.day, f'{now.day:02d}/{now.month:02d}/{now.year}')
+    tl = text.lower()
+    if allow_relative:
+        if any(k in tl for k in ['hôm nay', 'vừa xong', 'vừa đăng', 'mới đăng', 'giờ trước', 'phút trước', 'today', 'hours ago', 'mins ago', 'minutes ago']):
+            candidates.append(today_date)
+        if any(k in tl for k in ['hôm qua', 'yesterday']):
+            candidates.append(today_date - timedelta(days=1))
+        for m_ago in P_DAYS_AGO.finditer(tl):
+            try:
+                days = int(m_ago.group(1))
+                if 0 <= days <= 60:
+                    candidates.append(today_date - timedelta(days=days))
+            except Exception:
+                pass
 
-    m1 = P_DDMMYYYY.search(text)
-    if m1:
-        d, m, y = int(m1.group(1)), int(m1.group(2)), int(m1.group(3))
-        return (y, m, d, f'{d:02d}/{m:02d}/{y}')
+    for m in P_VI_DATE.finditer(text):
+        try:
+            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            dt = datetime(y, mo, d).date()
+            if dt <= today_date:
+                candidates.append(dt)
+        except ValueError:
+            pass
 
-    m2 = P_YYYYMMDD.search(text)
-    if m2:
-        y, m, d = int(m2.group(1)), int(m2.group(2)), int(m2.group(3))
-        return (y, m, d, f'{d:02d}/{m:02d}/{y}')
+    for m in P_DDMMYYYY.finditer(text):
+        try:
+            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            dt = datetime(y, mo, d).date()
+            if dt <= today_date:
+                candidates.append(dt)
+        except ValueError:
+            pass
 
-    m_url = P_YYYYMMDD.search(href) or P_DDMMYYYY.search(href)
-    if m_url:
-        v1, v2, v3 = int(m_url.group(1)), int(m_url.group(2)), int(m_url.group(3))
-        if v1 > 1900:
-            return (v1, v2, v3, f'{v3:02d}/{v2:02d}/{v1}')
-        else:
-            return (v3, v2, v1, f'{v1:02d}/{v2:02d}/{v3}')
+    for m in P_YYYYMMDD.finditer(text):
+        try:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            dt = datetime(y, mo, d).date()
+            if dt <= today_date:
+                candidates.append(dt)
+        except ValueError:
+            pass
 
-    return None
+    return candidates
+
+def parse_item_date(text, href='', now=None):
+    """Chọn mốc ngày đăng/ban hành gần nhất (<= hôm nay), tránh nhầm ngày văn bản trích dẫn cũ"""
+    if not now:
+        now = datetime.now()
+    candidates = _extract_valid_dates_from_text(text or '', now=now, allow_relative=True)
+    if not candidates and href:
+        candidates = _extract_valid_dates_from_text(href, now=now, allow_relative=False)
+    if not candidates:
+        return None
+    best = max(candidates)
+    return _format_parsed_date(best.year, best.month, best.day)
+
+def extract_date_for_link(a_tag, final_title, full_url, now=None):
+    """
+    Bóc tách ngày thông minh theo thứ tự ưu tiên độ tin cậy:
+    1. Thẻ ngày chuyên biệt (<time> hoặc class chứa date/time/ngay) nằm trong container hẹp của đúng item.
+    2. Tiêu đề bài viết (chọn ngày mới nhất <= hôm nay để tránh ngày văn bản cũ được trích dẫn).
+    3. Văn bản của container hẹp (<= 450 ký tự, <= 4 link) để tuyệt đối không dính ngày ở header/sidebar trang web.
+    4. Đường dẫn URL.
+    """
+    if not now:
+        now = datetime.now()
+
+    # Tìm container hẹp nhất đại diện cho đúng 1 bài viết
+    narrow_parent = None
+    for tag_name in ('tr', 'li', 'article', 'div', 'p'):
+        cand = a_tag.find_parent(tag_name)
+        if cand:
+            cand_text = clean_text(cand.get_text())
+            if len(cand_text) <= 500 and len(cand.find_all('a')) <= 4:
+                narrow_parent = cand
+                break
+
+    # Ưu tiên 1: Thẻ <time> hoặc thẻ có class/id chỉ định ngày trong cùng item
+    if narrow_parent:
+        date_texts = []
+        for el in narrow_parent.find_all(['time', 'span', 'div', 'td', 'p', 'small']):
+            if el == a_tag or a_tag in el.descendants:
+                continue
+            tag_is_time = el.name == 'time'
+            cls_str = " ".join(el.get('class') or []).lower()
+            id_str = (el.get('id') or '').lower()
+            if tag_is_time or any(h in cls_str or h in id_str for h in DATE_CLASS_HINTS):
+                dt_attr = el.get('datetime', '')
+                txt = clean_text(el.get_text())
+                if len(txt) <= 80:
+                    date_texts.append(f"{dt_attr} {txt}".strip())
+
+        if date_texts:
+            parsed = parse_item_date(" ".join(date_texts), href='', now=now)
+            if parsed:
+                return parsed
+
+    # Ưu tiên 2: Ngày nằm ngay trong tiêu đề văn bản (VD: Công văn số ... ngày 03/12/2026)
+    parsed_title = parse_item_date(final_title, href='', now=now)
+    if parsed_title:
+        return parsed_title
+
+    # Ưu tiên 3: Văn bản trong container hẹp của item
+    if narrow_parent:
+        parent_text = clean_text(narrow_parent.get_text())
+        if len(parent_text) <= 450:
+            parsed_parent = parse_item_date(parent_text, href='', now=now)
+            if parsed_parent:
+                return parsed_parent
+
+    # Ưu tiên 4: Ngày trong URL
+    return parse_item_date('', href=full_url, now=now)
 
 def is_published_on_scan_date(parsed_date, scan_date=None):
     if not parsed_date:
         return False
     if not scan_date:
         scan_date = datetime.now()
-    y, m, d, _ = parsed_date
+    y, m, d = parsed_date[0], parsed_date[1], parsed_date[2]
     return (y == scan_date.year and m == scan_date.month and d == scan_date.day)
 
-def scrape_single_source(source_id, today_only=True):
-    """Quét 1 nguồn: bóc tách danh sách văn bản/link, kiểm tra ngày đăng đúng ngày quét, so khớp từ khóa, lưu cảnh báo và snapshot diff"""
+def match_scan_mode(parsed_date, scan_mode='today', is_newly_appeared=False, last_scanned_same_month=False, scan_date=None):
+    """
+    Kiểm tra bài viết có thỏa mãn phạm vi thời gian quét hay không:
+    - 'today' : Đúng ngày hôm nay HOẶC mới xuất hiện lần đầu hôm nay trên trang web (kèm điều kiện ngày ban hành trong 3 ngày gần nhất & cùng tháng này).
+    - '7days' : Trong vòng 7 ngày gần nhất (kể cả hôm nay).
+    - 'month' : Trong tháng/năm hiện tại (chặn tuyệt đối các tháng trước).
+    - 'all'   : Lấy toàn bộ không giới hạn ngày.
+    """
+    mode = (scan_mode or 'today').strip().lower()
+    if mode == 'all':
+        return True
+    if not parsed_date:
+        return False
+
+    if not scan_date:
+        scan_date = datetime.now()
+    today_dt = scan_date.date()
+    item_dt = datetime(parsed_date[0], parsed_date[1], parsed_date[2]).date()
+
+    if mode == 'today':
+        if item_dt == today_dt:
+            return True
+        if (
+            is_newly_appeared
+            and last_scanned_same_month
+            and item_dt.year == today_dt.year
+            and item_dt.month == today_dt.month
+            and 0 <= (today_dt - item_dt).days <= 3
+        ):
+            return True
+        return False
+
+    if mode == '7days':
+        return (today_dt - timedelta(days=6)) <= item_dt <= today_dt
+
+    if mode == 'month':
+        return item_dt.year == today_dt.year and item_dt.month == today_dt.month
+
+    return item_dt == today_dt
+
+SCAN_MODE_LABELS = {
+    'today': 'Hôm nay (Thông minh)',
+    '7days': '7 ngày gần nhất',
+    'month': 'Trong tháng này',
+    'all': 'Tất cả'
+}
+
+def scrape_single_source(source_id, scan_mode='today', today_only=None):
+    """Quét 1 nguồn: bóc tách danh sách văn bản/link, lọc ngày thông minh theo chế độ (today/7days/month/all), khử trùng, lưu cảnh báo và snapshot diff"""
+    # Tương thích ngược nếu có chỗ nào gọi tham số today_only
+    if today_only is not None:
+        scan_mode = 'today' if today_only else 'all'
+    if scan_mode not in ('today', '7days', 'month', 'all'):
+        scan_mode = 'today'
+
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    current_ym_prefix = now_dt.strftime("%Y-%m")
+
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM sources WHERE id = ?", (source_id,))
@@ -421,13 +598,14 @@ def scrape_single_source(source_id, today_only=True):
         source_url = source['url']
         keywords_raw = source['keywords'] or ""
         keywords = [k.strip().lower() for k in keywords_raw.split(',') if k.strip()]
+        last_scanned_str = source['last_scanned'] or ""
+        last_scanned_same_month = last_scanned_str.startswith(current_ym_prefix)
         last_titles = []
         try:
             last_titles = json.loads(source['last_links_json'] or '[]')
         except Exception:
             last_titles = []
-
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        last_titles_norm = {" ".join(t.lower().split()) for t in last_titles if isinstance(t, str)}
 
     try:
         # Fast 6s timeout to prevent slow government servers from hanging
@@ -466,35 +644,39 @@ def scrape_single_source(source_id, today_only=True):
             seen_titles.add(norm_title)
             seen_urls.add(full_url)
 
-            # Get surrounding context to extract date
-            parent = a_tag.find_parent(['tr', 'li', 'article', 'div', 'p'])
-            context_text = final_title
-            if parent:
-                context_text += " " + clean_text(parent.get_text())
-
-            item_date = parse_item_date(context_text, href=full_url)
-            is_today = is_published_on_scan_date(item_date)
+            item_date = extract_date_for_link(a_tag, final_title, full_url, now=now_dt)
             date_display = item_date[3] if item_date else "Không rõ ngày"
+            date_iso = item_date[4] if item_date else ""
+            is_newly_appeared = bool(last_titles_norm) and (norm_title not in last_titles_norm)
 
             extracted_items.append({
                 "title": final_title,
                 "url": full_url,
                 "post_date": date_display,
-                "is_today": is_today
+                "post_date_iso": date_iso,
+                "parsed_date": item_date,
+                "is_newly_appeared": is_newly_appeared
             })
 
         current_titles = [item['title'] for item in extracted_items]
 
-        # 1. Matching Alert Keywords (Chỉ lấy bài đăng đúng ngày quét nếu today_only=True)
+        # 1. Matching Alert Keywords + Lọc phạm vi ngày thông minh (today / 7days / month / all)
         new_alerts_count = 0
+        skipped_by_date_count = 0
         with get_db() as conn:
             cursor = conn.cursor()
             for item in extracted_items:
                 title_lower = item['title'].lower()
                 matched = [kw for kw in keywords if kw in title_lower]
                 if matched:
-                    # Filter by scan date: Chỉ ghi nhận cảnh báo nếu bài đăng đúng ngày hôm nay
-                    if today_only and not item['is_today']:
+                    if not match_scan_mode(
+                        item['parsed_date'],
+                        scan_mode=scan_mode,
+                        is_newly_appeared=item['is_newly_appeared'],
+                        last_scanned_same_month=last_scanned_same_month,
+                        scan_date=now_dt
+                    ):
+                        skipped_by_date_count += 1
                         continue
 
                     # Chống trùng lặp tuyệt đối trong Database: nếu tiêu đề hoặc URL đã có trong alerts thì bỏ qua
@@ -508,9 +690,9 @@ def scrape_single_source(source_id, today_only=True):
                     matched_str = ", ".join(matched)
                     try:
                         cursor.execute('''
-                            INSERT OR IGNORE INTO alerts (source_id, source_name, title, url, matched_keywords, post_date, found_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ''', (source_id, source_name, item['title'], item['url'], matched_str, item['post_date'], now_str))
+                            INSERT OR IGNORE INTO alerts (source_id, source_name, title, url, matched_keywords, post_date, post_date_iso, found_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ''', (source_id, source_name, item['title'], item['url'], matched_str, item['post_date'], item['post_date_iso'], now_str))
                         if cursor.rowcount > 0:
                             new_alerts_count += 1
                     except Exception:
@@ -557,8 +739,11 @@ def scrape_single_source(source_id, today_only=True):
         return {
             "success": True,
             "source_name": source_name,
+            "scan_mode": scan_mode,
+            "scan_mode_label": SCAN_MODE_LABELS.get(scan_mode, scan_mode),
             "total_items": len(current_titles),
             "new_alerts": new_alerts_count,
+            "skipped_by_date": skipped_by_date_count,
             "added_count": len(added_titles),
             "removed_count": len(removed_titles)
         }
@@ -576,9 +761,10 @@ def scrape_single_source(source_id, today_only=True):
             conn.commit()
         return {"success": False, "error": err_msg, "source_name": source_name}
 
-def scan_all_sources_worker(today_only=True):
+def scan_all_sources_worker(scan_mode='today'):
     """Quét song song đa luồng toàn bộ nguồn bằng ThreadPoolExecutor (Siêu tốc ~3-5s)"""
     global is_scanning, scan_progress
+    mode_label = SCAN_MODE_LABELS.get(scan_mode, scan_mode)
     try:
         with get_db() as conn:
             cursor = conn.cursor()
@@ -586,25 +772,28 @@ def scan_all_sources_worker(today_only=True):
             sources = [dict(r) for r in cursor.fetchall()]
 
         total = len(sources)
-        scan_progress = {"current": 0, "total": total, "source_name": "Đang khởi tạo...", "message": "Quét song song đa luồng"}
+        scan_progress = {"current": 0, "total": total, "source_name": "Đang khởi tạo...", "message": f"Đang quét chế độ: {mode_label}"}
 
         completed_count = 0
+        total_new = 0
         
         # Parallel execution with 6 workers for instant turnaround
         with ThreadPoolExecutor(max_workers=6) as executor:
-            future_to_src = {executor.submit(scrape_single_source, s['id'], today_only): s for s in sources}
+            future_to_src = {executor.submit(scrape_single_source, s['id'], scan_mode): s for s in sources}
             for future in as_completed(future_to_src):
                 completed_count += 1
                 s = future_to_src[future]
                 scan_progress["current"] = completed_count
                 scan_progress["source_name"] = s['name']
-                scan_progress["message"] = f"Đã quét [{completed_count}/{total}]: {s['name']}"
+                scan_progress["message"] = f"[{mode_label}] Đã quét {completed_count}/{total}: {s['name']}"
                 try:
-                    future.result()
+                    res = future.result()
+                    if res and res.get("success"):
+                        total_new += res.get("new_alerts", 0)
                 except Exception:
                     pass
 
-        scan_progress["message"] = f"Đã hoàn thành quét {total} nguồn dữ liệu."
+        scan_progress["message"] = f"Hoàn thành quét {total} nguồn ({mode_label}) — {total_new} cảnh báo mới."
     finally:
         is_scanning = False
 
@@ -651,7 +840,12 @@ def favicon():
 
 @app.route('/api/stats', methods=['GET'])
 def api_stats():
-    now_date_str = datetime.now().strftime("%d/%m/%Y")
+    now_dt = datetime.now()
+    now_date_str = now_dt.strftime("%d/%m/%Y")
+    now_iso = now_dt.strftime("%Y-%m-%d")
+    month_prefix = now_dt.strftime("%Y-%m")
+    month_display = now_dt.strftime("%m/%Y")
+
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT COUNT(*) AS total FROM alerts")
@@ -660,8 +854,17 @@ def api_stats():
         cursor.execute("SELECT COUNT(*) AS unread FROM alerts WHERE is_read = 0")
         unread_alerts = cursor.fetchone()['unread']
 
-        cursor.execute("SELECT COUNT(*) AS today_count FROM alerts WHERE post_date = ? OR post_date LIKE 'Hôm nay%'", (now_date_str,))
+        cursor.execute(
+            "SELECT COUNT(*) AS today_count FROM alerts WHERE post_date_iso = ? OR post_date = ?",
+            (now_iso, now_date_str)
+        )
         today_alerts = cursor.fetchone()['today_count']
+
+        cursor.execute(
+            "SELECT COUNT(*) AS month_count FROM alerts WHERE post_date_iso LIKE ?",
+            (f"{month_prefix}-%",)
+        )
+        month_alerts = cursor.fetchone()['month_count']
 
         cursor.execute("SELECT COUNT(*) AS total_sources FROM sources")
         total_sources = cursor.fetchone()['total_sources']
@@ -676,7 +879,9 @@ def api_stats():
         "total_alerts": total_alerts,
         "unread_alerts": unread_alerts,
         "today_alerts": today_alerts,
+        "month_alerts": month_alerts,
         "today_date": now_date_str,
+        "current_month": month_display,
         "total_sources": total_sources,
         "last_scan": last_scan,
         "total_snaps": total_snaps
@@ -687,7 +892,10 @@ def api_alerts():
     search = request.args.get('search', '').strip().lower()
     source_id = request.args.get('source_id', '')
     is_read = request.args.get('is_read', '')
+    time_filter = request.args.get('time_filter', '').strip().lower()
     today_only = request.args.get('today_only', '')
+    if not time_filter and today_only == '1':
+        time_filter = 'today'
 
     query = "SELECT * FROM alerts WHERE 1=1"
     params = []
@@ -704,12 +912,22 @@ def api_alerts():
         query += " AND is_read = ?"
         params.append(int(is_read))
 
-    if today_only == '1':
-        now_date_str = datetime.now().strftime("%d/%m/%Y")
-        query += " AND (post_date = ? OR post_date LIKE 'Hôm nay%')"
-        params.append(now_date_str)
+    now_dt = datetime.now()
+    if time_filter == 'today':
+        now_iso = now_dt.strftime("%Y-%m-%d")
+        now_date_str = now_dt.strftime("%d/%m/%Y")
+        query += " AND (post_date_iso = ? OR post_date = ?)"
+        params.extend([now_iso, now_date_str])
+    elif time_filter == '7days':
+        start_iso = (now_dt - timedelta(days=6)).strftime("%Y-%m-%d")
+        query += " AND post_date_iso >= ?"
+        params.append(start_iso)
+    elif time_filter == 'month':
+        month_prefix = now_dt.strftime("%Y-%m")
+        query += " AND post_date_iso LIKE ?"
+        params.append(f"{month_prefix}-%")
 
-    query += " ORDER BY id DESC LIMIT 200"
+    query += " ORDER BY COALESCE(NULLIF(post_date_iso, ''), '0000-00-00') DESC, id DESC LIMIT 200"
 
     with get_db() as conn:
         cursor = conn.cursor()
@@ -717,6 +935,20 @@ def api_alerts():
         alerts = [dict(row) for row in cursor.fetchall()]
 
     return jsonify({"alerts": alerts, "count": len(alerts)})
+
+@app.route('/api/alerts/cleanup_old', methods=['POST'])
+def api_cleanup_old_alerts():
+    """Xóa các cảnh báo của các tháng trước (trước ngày mùng 1 tháng hiện tại)"""
+    first_of_month_iso = datetime.now().strftime("%Y-%m-01")
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM alerts WHERE post_date_iso IS NULL OR post_date_iso = '' OR post_date_iso < ?",
+            (first_of_month_iso,)
+        )
+        deleted_count = cursor.rowcount
+        conn.commit()
+    return jsonify({"success": True, "deleted_count": deleted_count, "cutoff": first_of_month_iso})
 
 @app.route('/api/alerts/<int:alert_id>/toggle_read', methods=['POST'])
 def api_toggle_read(alert_id):
@@ -802,24 +1034,37 @@ def api_delete_source(source_id):
         conn.commit()
     return jsonify({"success": True})
 
+def _resolve_scan_mode_from_request():
+    scan_mode = request.args.get('scan_mode', '').strip().lower()
+    if scan_mode in ('today', '7days', 'month', 'all'):
+        return scan_mode
+    today_only_arg = request.args.get('today_only', '')
+    if today_only_arg == '0':
+        return 'all'
+    return 'today'
+
 @app.route('/api/sources/<int:source_id>/scan', methods=['POST'])
 def api_scan_single(source_id):
-    today_only = request.args.get('today_only', '1') == '1'
-    res = scrape_single_source(source_id, today_only=today_only)
+    scan_mode = _resolve_scan_mode_from_request()
+    res = scrape_single_source(source_id, scan_mode=scan_mode)
     return jsonify(res)
 
 @app.route('/api/sources/scan_all', methods=['POST'])
 def api_scan_all():
     global is_scanning
-    today_only = request.args.get('today_only', '1') == '1'
+    scan_mode = _resolve_scan_mode_from_request()
     with scan_lock:
         if is_scanning:
             return jsonify({"success": False, "message": "Hệ thống đang quét, vui lòng chờ..."}), 429
         is_scanning = True
 
-    t = threading.Thread(target=scan_all_sources_worker, args=(today_only,), daemon=True)
+    t = threading.Thread(target=scan_all_sources_worker, args=(scan_mode,), daemon=True)
     t.start()
-    return jsonify({"success": True, "message": "Đã bắt đầu tiến trình quét toàn bộ nguồn"})
+    return jsonify({
+        "success": True,
+        "scan_mode": scan_mode,
+        "message": f"Đã bắt đầu quét toàn bộ nguồn ({SCAN_MODE_LABELS.get(scan_mode, scan_mode)})"
+    })
 
 @app.route('/api/scan_status', methods=['GET'])
 def api_scan_status():
@@ -1320,6 +1565,42 @@ HTML_PAGE = """
 
         .d-none { display: none !important; }
         .d-flex { display: flex !important; }
+
+        .scan-mode-box {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 6px;
+            padding: 4px 10px;
+        }
+        .scan-mode-label {
+            font-size: 0.74rem;
+            color: #cbd5e1;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .scan-mode-select {
+            background-color: #0f172a;
+            color: #ffffff;
+            border: 1px solid rgba(255, 108, 44, 0.65);
+            border-radius: 5px;
+            padding: 4px 8px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            outline: none;
+            cursor: pointer;
+        }
+        .scan-mode-select:focus {
+            border-color: var(--cpanel-orange);
+        }
+        .metric-sub {
+            font-size: 0.72rem;
+            color: var(--text-muted);
+            margin-top: 2px;
+            font-weight: 600;
+        }
     </style>
 </head>
 <body>
@@ -1332,11 +1613,16 @@ HTML_PAGE = """
             <span class="brand-badge">Tax & Accounting Law Radar</span>
         </div>
 
-        <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: #e2e8f0; font-weight: 600; cursor: pointer; background: rgba(255,255,255,0.08); padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15);" title="Chỉ lấy những văn bản/dự thảo có ngày ban hành/đăng tải đúng ngày hôm nay">
-                <input type="checkbox" id="chkScanTodayOnly" checked style="accent-color: var(--cpanel-orange); width: 16px; height: 16px; cursor: pointer;">
-                <span>Chỉ quét bài đúng ngày quét</span>
-            </label>
+        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <div class="scan-mode-box" title="Chọn phạm vi ngày đăng khi quét bài mới — chặn hoàn toàn văn bản từ các tháng trước">
+                <span class="scan-mode-label">Phạm vi quét:</span>
+                <select id="selectScanMode" class="scan-mode-select" onchange="onScanModeChange()">
+                    <option value="today" selected>📅 Hôm nay (Thông minh)</option>
+                    <option value="7days">⚡ 7 ngày gần nhất</option>
+                    <option value="month">📆 Trong tháng này</option>
+                    <option value="all">🌐 Tất cả (Không lọc ngày)</option>
+                </select>
+            </div>
 
             <div class="network-switcher-box">
                 <span style="font-size: 0.74rem; color: #94a3b8; font-weight: 700; padding: 0 4px;">Mạng:</span>
@@ -1409,27 +1695,31 @@ HTML_PAGE = """
                     <div>
                         <div class="metric-label">Bài Đăng Hôm Nay</div>
                         <div class="metric-val" style="color: var(--cpanel-orange);" id="statTodayAlerts">0</div>
+                        <div class="metric-sub" id="statTodayDate">--/--/----</div>
                     </div>
                     <div style="font-size: 1.8rem; color: var(--cpanel-orange); opacity: 0.85;">📅</div>
+                </div>
+                <div class="metric-card" style="border-left: 4px solid #0284c7;">
+                    <div>
+                        <div class="metric-label">Bài Trong Tháng</div>
+                        <div class="metric-val" style="color: #0284c7;" id="statMonthAlerts">0</div>
+                        <div class="metric-sub" id="statCurrentMonth">Tháng --/----</div>
+                    </div>
+                    <div style="font-size: 1.8rem; color: #0284c7; opacity: 0.85;">📆</div>
                 </div>
                 <div class="metric-card" style="border-left: 4px solid #dc2626;">
                     <div>
                         <div class="metric-label">Cảnh báo chưa đọc</div>
                         <div class="metric-val" style="color: #dc2626;" id="statUnreadAlerts">0</div>
+                        <div class="metric-sub">Tổng lưu: <span id="statTotalAlerts">0</span></div>
                     </div>
                     <div style="font-size: 1.8rem; color: #dc2626; opacity: 0.85;">🔔</div>
-                </div>
-                <div class="metric-card" style="border-left: 4px solid #0284c7;">
-                    <div>
-                        <div class="metric-label">Tổng số cảnh báo</div>
-                        <div class="metric-val" id="statTotalAlerts">0</div>
-                    </div>
-                    <div style="font-size: 1.8rem; color: #0284c7; opacity: 0.85;">📊</div>
                 </div>
                 <div class="metric-card" style="border-left: 4px solid #10b981;">
                     <div>
                         <div class="metric-label">Nguồn theo dõi</div>
                         <div class="metric-val" style="color: #10b981;" id="statTotalSources">8</div>
+                        <div class="metric-sub">Cơ quan & Pháp lý</div>
                     </div>
                     <div style="font-size: 1.8rem; color: #10b981; opacity: 0.85;">🌐</div>
                 </div>
@@ -1448,25 +1738,28 @@ HTML_PAGE = """
                     <div class="panel-header">
                         <div class="panel-title">Cảnh Báo Dự Thảo & Văn Bản Mới Khớp Từ Khóa</div>
                         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <label style="display: flex; align-items: center; gap: 5px; font-size: 0.8rem; font-weight: 700; color: #334155; background: #f1f5f9; padding: 5px 9px; border-radius: 5px; cursor: pointer; border: 1px solid #cbd5e1;">
-                                <input type="checkbox" id="chkFilterTodayOnly" onchange="loadAlerts()" style="accent-color: var(--cpanel-orange); cursor: pointer;">
-                                <span>Chỉ xem bài hôm nay</span>
-                            </label>
+                            <select id="filterTimeRange" class="form-control" style="width: 165px; padding: 5px 8px; font-weight: 700; border-color: var(--cpanel-orange);" onchange="loadAlerts()" title="Lọc danh sách cảnh báo theo khoảng ngày đăng">
+                                <option value="today">📅 Chỉ hôm nay</option>
+                                <option value="7days">⚡ 7 ngày gần nhất</option>
+                                <option value="month" selected>📆 Trong tháng này</option>
+                                <option value="all">🌐 Tất cả lịch sử</option>
+                            </select>
 
-                            <select id="filterReadStatus" class="form-control" style="width: 140px; padding: 5px 8px;" onchange="loadAlerts()">
+                            <select id="filterReadStatus" class="form-control" style="width: 135px; padding: 5px 8px;" onchange="loadAlerts()">
                                 <option value="">Tất cả trạng thái</option>
                                 <option value="0" selected>Chưa đọc</option>
                                 <option value="1">Đã đọc</option>
                             </select>
 
-                            <select id="filterSourceId" class="form-control" style="width: 170px; padding: 5px 8px;" onchange="loadAlerts()">
+                            <select id="filterSourceId" class="form-control" style="width: 165px; padding: 5px 8px;" onchange="loadAlerts()">
                                 <option value="">Tất cả nguồn</option>
                             </select>
 
-                            <input type="text" id="alertSearchInput" class="form-control" style="width: 180px; padding: 5px 8px;" placeholder="Tìm tiêu đề..." onkeyup="if(event.key==='Enter') loadAlerts()">
+                            <input type="text" id="alertSearchInput" class="form-control" style="width: 165px; padding: 5px 8px;" placeholder="Tìm tiêu đề..." onkeyup="if(event.key==='Enter') loadAlerts()">
 
                             <button class="btn-sm btn-outline-primary" onclick="loadAlerts()">Tìm</button>
-                            <button class="btn-sm btn-outline-secondary" onclick="markAllAlertsRead()">Đánh dấu tất cả đã đọc</button>
+                            <button class="btn-sm btn-outline-secondary" onclick="markAllAlertsRead()">Đã đọc hết</button>
+                            <button class="btn-sm btn-outline-danger" onclick="cleanupOldAlerts()" title="Xóa các bài từ tháng trước trở về trước để danh sách gọn sạch">🧹 Dọn tháng cũ</button>
                         </div>
                     </div>
 
@@ -1694,6 +1987,20 @@ HTML_PAGE = """
             if (tabId === 'networkTab') updateNetworkStatus();
         }
 
+        function getSelectedScanMode() {
+            const sel = document.getElementById('selectScanMode');
+            return sel ? sel.value : 'today';
+        }
+
+        function onScanModeChange() {
+            const mode = getSelectedScanMode();
+            const filterSel = document.getElementById('filterTimeRange');
+            if (filterSel) {
+                filterSel.value = mode;
+            }
+            loadAlerts();
+        }
+
         async function loadStats() {
             try {
                 const res = await fetch('/api/stats');
@@ -1701,6 +2008,15 @@ HTML_PAGE = """
                 document.getElementById('statTotalAlerts').innerText = data.total_alerts;
                 if (document.getElementById('statTodayAlerts')) {
                     document.getElementById('statTodayAlerts').innerText = data.today_alerts || 0;
+                }
+                if (document.getElementById('statTodayDate') && data.today_date) {
+                    document.getElementById('statTodayDate').innerText = data.today_date;
+                }
+                if (document.getElementById('statMonthAlerts')) {
+                    document.getElementById('statMonthAlerts').innerText = data.month_alerts || 0;
+                }
+                if (document.getElementById('statCurrentMonth') && data.current_month) {
+                    document.getElementById('statCurrentMonth').innerText = 'Tháng ' + data.current_month;
                 }
                 document.getElementById('statUnreadAlerts').innerText = data.unread_alerts;
                 document.getElementById('badgeSidebarUnread').innerText = data.unread_alerts;
@@ -1716,13 +2032,13 @@ HTML_PAGE = """
             const search = document.getElementById('alertSearchInput').value.trim();
             const sourceId = document.getElementById('filterSourceId').value;
             const isRead = document.getElementById('filterReadStatus').value;
-            const todayOnly = document.getElementById('chkFilterTodayOnly') && document.getElementById('chkFilterTodayOnly').checked ? '1' : '';
+            const timeFilter = document.getElementById('filterTimeRange') ? document.getElementById('filterTimeRange').value : 'month';
 
             const url = new URL('/api/alerts', window.location.origin);
             if (search) url.searchParams.append('search', search);
             if (sourceId) url.searchParams.append('source_id', sourceId);
             if (isRead !== '') url.searchParams.append('is_read', isRead);
-            if (todayOnly) url.searchParams.append('today_only', todayOnly);
+            if (timeFilter && timeFilter !== 'all') url.searchParams.append('time_filter', timeFilter);
 
             const tbody = document.getElementById('alertsTableBody');
             try {
@@ -1730,11 +2046,18 @@ HTML_PAGE = """
                 const data = await res.json();
 
                 if (!data.alerts || data.alerts.length === 0) {
+                    const filterLabelMap = {
+                        today: 'Hôm nay',
+                        '7days': '7 ngày gần nhất',
+                        month: 'Trong tháng này',
+                        all: 'Tất cả lịch sử'
+                    };
+                    const lbl = filterLabelMap[timeFilter] || timeFilter;
                     tbody.innerHTML = `
                         <tr>
                             <td colspan="7" style="text-align: center; padding: 40px; color: #64748b;">
-                                <div style="font-size: 1rem; font-weight: 700; margin-bottom: 6px;">Không có cảnh báo nào phù hợp với bộ lọc hiện tại.</div>
-                                <div style="font-size: 0.85rem;">Bấm nút <b style="color: var(--cpanel-orange);">"Quét Toàn Bộ Nguồn"</b> ở góc phải trên để cập nhật dữ liệu tự động.</div>
+                                <div style="font-size: 1rem; font-weight: 700; margin-bottom: 6px;">Không có cảnh báo nào trong phạm vi "${lbl}".</div>
+                                <div style="font-size: 0.85rem;">Bấm <b style="color: var(--cpanel-orange);">"Quét Toàn Bộ Nguồn"</b> ở góc phải trên, hoặc đổi bộ lọc sang <b>"7 ngày gần nhất" / "Trong tháng này"</b> để xem thêm.</div>
                             </td>
                         </tr>
                     `;
@@ -1796,6 +2119,19 @@ HTML_PAGE = """
             await fetch('/api/alerts/mark_all_read', { method: 'POST' });
             loadAlerts();
             loadStats();
+        }
+
+        async function cleanupOldAlerts() {
+            if (!confirm('Xóa toàn bộ các bài viết cũ thuộc các tháng trước (giữ lại bài trong tháng hiện tại)?')) return;
+            try {
+                const res = await fetch('/api/alerts/cleanup_old', { method: 'POST' });
+                const data = await res.json();
+                alert(`Đã dọn sạch ${data.deleted_count || 0} bài viết cũ từ các tháng trước!`);
+                loadAlerts();
+                loadStats();
+            } catch (e) {
+                alert('Không thể dọn dữ liệu cũ');
+            }
         }
 
         async function deleteAlert(id) {
@@ -1918,13 +2254,14 @@ HTML_PAGE = """
             btn.innerText = 'Đang quét...';
             btn.disabled = true;
 
-            const isTodayOnly = document.getElementById('chkScanTodayOnly') && document.getElementById('chkScanTodayOnly').checked ? '1' : '0';
+            const scanMode = getSelectedScanMode();
 
             try {
-                const res = await fetch(`/api/sources/${id}/scan?today_only=${isTodayOnly}`, { method: 'POST' });
+                const res = await fetch(`/api/sources/${id}/scan?scan_mode=${encodeURIComponent(scanMode)}`, { method: 'POST' });
                 const data = await res.json();
                 if (data.success) {
-                    alert(`Đã quét xong: ${data.source_name}\nTìm thấy ${data.total_items} mục, ${data.new_alerts} cảnh báo mới!`);
+                    const skippedMsg = data.skipped_by_date > 0 ? `\nĐã lọc bỏ ${data.skipped_by_date} bài cũ ngoài phạm vi "${data.scan_mode_label}".` : '';
+                    alert(`Đã quét xong: ${data.source_name}\nChế độ: ${data.scan_mode_label}\nTổng mục đọc được: ${data.total_items}\nCảnh báo mới ghi nhận: ${data.new_alerts}${skippedMsg}`);
                 } else {
                     alert(`Lỗi: ${data.error}`);
                 }
@@ -1933,6 +2270,8 @@ HTML_PAGE = """
             } finally {
                 btn.innerText = oldText;
                 btn.disabled = false;
+                const filterSel = document.getElementById('filterTimeRange');
+                if (filterSel) filterSel.value = scanMode;
                 loadSources();
                 loadAlerts();
                 loadStats();
@@ -1948,10 +2287,12 @@ HTML_PAGE = """
             spinner.classList.remove('d-none');
             btnText.innerText = 'Đang quét song song...';
 
-            const isTodayOnly = document.getElementById('chkScanTodayOnly') && document.getElementById('chkScanTodayOnly').checked ? '1' : '0';
+            const scanMode = getSelectedScanMode();
+            const filterSel = document.getElementById('filterTimeRange');
+            if (filterSel) filterSel.value = scanMode;
 
             try {
-                const res = await fetch(`/api/sources/scan_all?today_only=${isTodayOnly}`, { method: 'POST' });
+                const res = await fetch(`/api/sources/scan_all?scan_mode=${encodeURIComponent(scanMode)}`, { method: 'POST' });
                 pollScanStatus();
             } catch (e) {
                 alert('Không thể khởi chạy quét');

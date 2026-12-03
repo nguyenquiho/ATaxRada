@@ -34,12 +34,15 @@ Toàn bộ ứng dụng được thiết kế theo phong cách bảng điều kh
 8. **KPMG Vietnam - Tax & Business Insights:** `https://kpmg.com/vn/vi/home/insights.html`
 *(Hỗ trợ thêm nguồn tùy chỉnh, chỉnh sửa từ khóa, xóa nguồn và quét riêng từng nguồn).*
 
-### 3. 📅 Bộ Lọc Ngày Thông Minh & Đối Chiếu Biến Động (Today Filter & Diff)
-- **Chế độ quét đúng ngày quét (Strict Today-Only):** Tự động bóc tách ngày đăng (`dd/mm/yyyy`, `yyyy-mm-dd`, "hôm nay", "vừa xong"...) từ thẻ tiêu đề hoặc nội dung ngữ cảnh; chỉ bắt cảnh báo các dự thảo/văn bản mới xuất bản trong ngày quét, loại bỏ nhiễu từ các văn bản cũ nhiều tuần/tháng trước.
-- **Bộ lọc từ khóa chuyên ngành:** So khớp thông minh không phân biệt hoa thường (*thuế, hóa đơn, thông tư, nghị định, quyết toán, hoàn thuế, chuyển giá...*).
-- **Auto Snapshot Diff:** Tự động dùng `difflib` so sánh danh sách bài viết giữa các lần quét, ghi lại lịch sử thay đổi:
-  - `+ MỚI ĐĂNG` (màu xanh lá)
-  - `- ĐÃ GỠ / CŨ` (màu đỏ)
+### 3. 📅 Bộ Lọc Phạm Vi Thời Gian Thông Minh 4 Chế Độ & Đối Chiếu Biến Động
+- **4 Chế độ quét linh hoạt trên thanh công cụ (chặn triệt để văn bản cũ từ các tháng trước):**
+  - `📅 Hôm nay (Thông minh)` *(Mặc định)*: Lấy bài đăng đúng ngày hiện tại + tự động bắt các công văn mới đăng lên web hôm nay có ngày ký trong vòng 3 ngày cùng tháng (tránh lọt văn bản trễ nhịp ban hành).
+  - `⚡ 7 ngày gần nhất`: Quét bù sau cuối tuần/nghỉ lễ.
+  - `📆 Trong tháng này`: Lấy toàn bộ văn bản ban hành trong tháng hiện tại (`MM/YYYY`), chặn tuyệt đối bài của các tháng trước.
+  - `🌐 Tất cả`: Quét toàn bộ trang nguồn khi cần rà soát sâu.
+- **Thuật toán bóc tách ngày thông minh (`post_date_iso`):** Ưu tiên thẻ `<time>` / class ngày trong từng khối bài viết hẹp, chọn ngày ban hành gần nhất ≤ hôm nay để không nhầm với ngày của Nghị định cũ được trích dẫn hoặc ngày hiệu lực tương lai; lưu chuẩn ISO `YYYY-MM-DD` và chống trùng lặp đa tầng theo cả tiêu đề lẫn URL.
+- **Dọn bài tháng cũ 1-click:** Nút `🧹 Dọn tháng cũ` giúp xóa nhanh các thông báo thuộc các tháng trước.
+- **Auto Snapshot Diff:** Tự động dùng `difflib` so sánh danh sách bài viết giữa các lần quét (`+ MỚI ĐĂNG` / `- ĐÃ GỠ / CŨ`).
 
 ### 4. ⚖️ Công Cụ So Sánh Văn Bản Trực Tiếp (Manual Diff Tool)
 - Cung cấp 2 khung văn bản: **Điều khoản cũ / Hiện hành** đối chiếu với **Dự thảo mới / Sửa đổi**.
