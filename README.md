@@ -8,6 +8,17 @@
 
 ---
 
+## ⬇️ Tải Về & Cài Đặt Nhanh (Không Cần Cài Python)
+
+👉 **[Bấm vào đây để tải trực tiếp ATaxRadar.exe](https://github.com/nguyenquiho/ATaxRada/raw/main/dist/ATaxRadar.exe)** *(~13.6 MB — bản Windows 64-bit)*
+
+**Cách dùng chỉ trong 1 bước:**
+1. Tải file `ATaxRadar.exe` về máy.
+2. Nhấp đúp chuột để chạy *(nếu Windows SmartScreen hỏi xác nhận, bấm **More info → Run anyway**)*.
+3. Phần mềm sẽ tự động sao chép vào **`D:\TaxRadar\`**, tạo biểu tượng **ATaxRadar** ngoài Desktop và tự bật giao diện web lên để sử dụng ngay!
+
+---
+
 ## 📌 Giới thiệu tổng quan
 
 **ATaxRadar** (*"A"* là viết tắt của **Accounting**) là một giải pháp desktop web-app chạy cục bộ (local application) giúp các Trưởng phòng Tài chính - Kế toán, Kế toán trưởng và Ban Quản lý doanh nghiệp tự động giám sát, phát hiện sớm các **Dự thảo luật, Nghị định, Thông tư, Công văn hướng dẫn và Điểm mới về Thuế - Kế toán** từ các cơ quan Nhà nước và tổ chức uy tín hàng đầu Việt Nam.
